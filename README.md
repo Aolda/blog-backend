@@ -89,8 +89,11 @@ S3_PUBLIC_BASE_URL=https://<public-bucket-url>
 - `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET`: Keycloak OIDC 클라이언트 정보
 - `API_SERVER_URL`: Keycloak callback URL 생성에 사용할 백엔드 base URL
 - `CONSOLE_PAGE_URL`: 로그인 후 기본적으로 돌아갈 프론트 콘솔 URL
-- `FRONTEND_URL`: 기본 CORS 허용 대상 프론트 URL
+- `FRONTEND_URL`: 공개 블로그 origin. CORS 허용 및 게시글 상세 URL 생성에 사용
 - `S3_*`: Cloudflare R2 등 S3 호환 스토리지 업로드 설정
+- `PUBLISH_GITHUB_TOKEN`: 서버 전용 GitHub 자격증명. 콘텐츠 저장소 Contents 읽기/쓰기, 블로그 저장소 Actions 읽기/쓰기 권한 필요
+- `PUBLISH_CONTENT_REPOSITORY`, `PUBLISH_CONTENT_BRANCH`: 콘텐츠 저장소와 배포 성공 후 반영할 브랜치 (기본 `Aolda/blog-content`, `main`)
+- `PUBLISH_SITE_REPOSITORY`, `PUBLISH_WORKFLOW`, `PUBLISH_WORKFLOW_REF`: 배포 대상 저장소, workflow 파일, 실행 ref (기본 `Aolda/blog`, `blog-pipeline.yml`, `main`)
 
 주의:
 - `API_SERVER_URL`에는 origin만 넣어야 합니다.  
@@ -229,6 +232,9 @@ OAuth `state`를 이용해 로그인 시작 환경에 따라 적절한 콘솔 UR
 - `DELETE /api/v1/posts/{post_id}`
 - `POST /api/v1/posts/{post_id}/views`
 - `GET /api/v1/posts/{post_id}/views`
+- `POST /api/v1/posts/{post_id}/publish`
+- `GET /api/v1/publications/{publication_id}`
+- `POST /api/v1/publications/{publication_id}/sync`
 
 `GET /api/v1/posts`는 로그인 사용자가 작성자 또는 공동 편집자인 글만 공개 여부와 관계없이 반환합니다.
 외부 공개 목록은 `/api/v1/users/{username}/posts` 또는 `/api/v1/users/keycloak/{keycloak_sub}/posts`를 사용합니다.
@@ -286,6 +292,8 @@ OAuth `state`를 이용해 로그인 시작 환경에 따라 적절한 콘솔 UR
 - `authors`: 공동 편집자 username 배열
 - `can_edit`: 현재 사용자가 이 글을 수정할 수 있는지 여부
 - `is_published`: 외부 공개 여부
+- `url`: 공개 글에 연결된 블로그 상세 URL. 비공개 또는 미연결 글은 `null`
+- `published_slug`: 연결된 블로그 주소의 슬러그 (상세 응답에만 포함)
 
 ## 게시글 저장 요청 형식
 
@@ -307,8 +315,35 @@ OAuth `state`를 이용해 로그인 시작 환경에 따라 적절한 콘솔 UR
 - `authors`는 선택값입니다.
 - 값이 들어오면 공동 편집자 목록을 해당 username 배열로 갱신합니다.
 - 존재하지 않는 username이 포함되면 `400 Bad Request` 를 반환합니다.
-- `is_published`는 선택값입니다. 값이 들어오면 외부 공개 여부를 갱신합니다.
+- 저장 API는 `is_published` 변경을 거부합니다 (`409`). 발행 성공 후에만 서버가 공개 여부를 변경합니다.
 - `is_published`가 `true`인 게시글만 사용자별 공개 글 목록에 노출됩니다.
+- 이미 발행한 글을 연결하려면 `published_slug`에 같은 글의 상세 주소 마지막 경로를 넣습니다. 예: `rename-docker-volume`. 이 설정으로 블로그에 글이 발행되지는 않습니다.
+- 미발행 글의 `published_slug`를 생략하면 기존 연결을 유지하고, `null`을 보내면 해제합니다. 이미 발행된 글의 주소 변경은 거부합니다. 링크가 없는 기존 공개 글도 목록에 남으며 `url`은 `null`입니다.
+
+## 콘솔 발행 API
+
+서버용 GitHub 설정은 `.env.example`을 참고합니다. 개인 CLI 로그인 정보를 서버에서 사용하지 않습니다.
+프론트 애플리케이션 코드와 운영 자격증명은 이 백엔드 구현에 포함되지 않습니다.
+
+1. 기존 `PUT /api/v1/posts/{post_id}`로 초안을 저장합니다. 공개 여부는 변경하지 않습니다.
+2. 해당 글의 편집 권한이 있는 관리자가 `POST /api/v1/posts/{post_id}/publish`에 `{"slug": "rename-docker-volume"}`을 전송합니다. MDX는 빌드 중 코드를 실행할 수 있으므로 일반 작성자에게 배포 권한을 자동으로 부여하지 않습니다.
+3. 서버는 DB에 발행 스냅샷을 기록하고, 콘텐츠 저장소에 `abs-publish-{작업ID}` 브랜치를 만들어 MDX를 저장합니다. 같은 주소의 기존 파일이 다른 `postId`를 갖고 있으면 덮어쓰지 않습니다.
+4. `workflow_dispatch`의 `content_ref`에 정확한 콘텐츠 커밋을 지정합니다. GitHub API의 `return_run_details`로 실행 ID를 받아 저장합니다. 응답은 `202`와 발행 작업 ID입니다.
+5. 콘솔은 `GET /api/v1/publications/{id}`로 저장된 상태를 조회할 수 있습니다. GitHub 결과를 갱신하려면 `POST /api/v1/publications/{id}/sync`를 주기적으로 호출해야 합니다. GET만 호출하면 배포 완료가 DB에 반영되지 않습니다.
+6. 해당 실행이 성공하면 콘텐츠 브랜치를 기본 브랜치로 fast-forward하고 `is_published=true`, `published_slug`, 배포 스냅샷을 DB에 반영합니다. 외부 상세/목록 응답은 저장 중인 초안 대신 마지막 배포 스냅샷을 사용합니다.
+
+전제: 기존 `Aolda/blog` workflow가 `workflow_dispatch(content_ref)`로 빌드와 실제 배포를 모두 수행해야 합니다. 콘텐츠 저장소의 기존 `main`은 성공적으로 배포된 콘텐츠와 일치해야 합니다.
+발행 중에는 콘텐츠 `main`을 수동 수정하거나 다른 workflow로 병행 배포하지 않습니다. 전체 사이트 스냅샷 충돌을 막기 위해 서버 전체에서 한 건씩 발행합니다.
+
+- `preparing`: 콘텐츠 후보 생성 중
+- `running`: 배포 진행/승인 대기. 성공 전에는 새 글을 공개하지 않습니다.
+- `succeeded`: 배포 성공 및 DB 반영 완료
+- `failed`: 콘텐츠 준비 또는 배포 실패/취소. 재시도 가능하며 기존 공개 글은 계속 기존 내용으로 조회됩니다.
+- `needs_attention`: 배포 요청 응답 유실이나 콘텐츠 main 충돌 등으로 실제 결과 확인이 필요합니다. 중복 배포 방지를 위해 다음 발행을 막습니다. 운영자가 GitHub 실행/콘텐츠/DB를 대조한 후 복구해야 합니다.
+
+이 단계는 발행과 재발행을 지원합니다. 자동 백그라운드 동기화, 재시작 중 `preparing` 복구, 비공개 전환과 발행 이력이 있는 글 삭제는 아직 지원하지 않습니다.
+진행 중 작업의 복구 없이 DB 행/잠금을 임의로 지우면 이전 배포가 나중에 공개될 수 있으므로 수동 재요청하지 않습니다.
+기존 MDX의 `authors: ['aolda']`처럼 표시용 작성자와 DB 공동 편집자를 다르게 유지해야 하는 글은 발행 대상에서 제외하고 별도 정책을 정합니다. 발행 API는 DB 공동 편집자를 MDX 작성자로 사용합니다.
 
 ## 이미지 처리
 

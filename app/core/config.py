@@ -25,6 +25,13 @@ class Settings(BaseSettings):
     CONSOLE_PAGE_URL: str = "https://abs.aoldacloud.com"
     FRONTEND_URL: str = "https://blog.aoldacloud.com"
 
+    PUBLISH_GITHUB_TOKEN: str = ""
+    PUBLISH_CONTENT_REPOSITORY: str = "Aolda/blog-content"
+    PUBLISH_CONTENT_BRANCH: str = "main"
+    PUBLISH_SITE_REPOSITORY: str = "Aolda/blog"
+    PUBLISH_WORKFLOW: str = "blog-pipeline.yml"
+    PUBLISH_WORKFLOW_REF: str = "main"
+
     @property
     def cors_allow_origins(self) -> list[str]:
         console_page_url = self.CONSOLE_PAGE_URL.strip()
