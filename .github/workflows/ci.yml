@@ -38,3 +38,6 @@ jobs:
 
       - name: Smoke-test application startup
         run: python -c "from app.main import app; print(app.title)"
+
+      - name: Run API regression tests
+        run: python -m unittest discover -s tests -v

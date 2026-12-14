@@ -5,7 +5,7 @@ from fastapi.responses import Response
 from sqlalchemy import or_
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm import Session
-from app.db.models import Post as PostModel, User as UserModel
+from app.db.models import Post as PostModel, User as UserModel, Publication
 from app.db.schemas.post import (
     PaginatedPostsResponse,
     PostContentUpdate,
@@ -62,6 +62,11 @@ def serialize_post(
     if include_content:
         payload["content"] = post.content
         payload["published_slug"] = post.published_slug
+    if post.published_snapshot and not (current_user and can_edit_post(post, current_user)):
+        for key in ("title", "description", "tags", "image", "authors"):
+            payload[key] = post.published_snapshot[key]
+        if include_content:
+            payload["content"] = post.published_snapshot["content"]
     if post.is_published and post.published_slug:
         blog_origin = settings.FRONTEND_URL.strip().rstrip("/")
         payload["url"] = f"{blog_origin}/blog/{post.published_slug}/"
@@ -149,19 +154,24 @@ def update_post(
     """
     게시글 수정 API
     """
-    post = db.query(PostModel).filter(PostModel.id == post_id).first()
+    post = db.query(PostModel).filter(PostModel.id == post_id).with_for_update().first()
     if post is None:
         raise HTTPException(status_code=404, detail="게시글을 찾을 수 없습니다.")
     if not can_edit_post(post, current_user):
         raise HTTPException(status_code=403, detail="공동 편집자만 게시글을 수정할 수 있습니다.")
+
+    if post_in.is_published is not None and post_in.is_published != post.is_published:
+        raise HTTPException(409, "저장은 공개 상태를 변경하지 않습니다. 발행 API를 사용하세요.")
+    if post.is_published and "published_slug" in post_in.model_fields_set and post_in.published_slug != post.published_slug:
+        raise HTTPException(409, "이미 발행된 글의 주소는 변경할 수 없습니다.")
+    if db.query(Publication).filter(Publication.post_id == post.id, Publication.active_slot == 1).first():
+        raise HTTPException(409, "발행 중인 글은 상태 동기화 완료 후 수정하세요.")
 
     post.title = post_in.title
     post.description = post_in.description
     post.tags = post_in.tags
     post.image = post_in.image
     post.content = post_in.content
-    if post_in.is_published is not None:
-        post.is_published = post_in.is_published
     if "published_slug" in post_in.model_fields_set:
         post.published_slug = post_in.published_slug
     if post_in.authors is not None:
@@ -214,6 +224,9 @@ def delete_post(
         raise HTTPException(status_code=404, detail="게시글을 찾을 수 없습니다.")
     if not can_edit_post(post, current_user):
         raise HTTPException(status_code=403, detail="공동 편집자만 게시글을 삭제할 수 있습니다.")
+
+    if post.is_published or db.query(Publication).filter(Publication.post_id == post.id).first():
+        raise HTTPException(409, "발행 이력이 있는 글의 삭제는 발행 취소 흐름 구현 후 지원합니다.")
 
     db.delete(post)
     db.commit()

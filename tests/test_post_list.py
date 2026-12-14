@@ -96,7 +96,7 @@ class PostListTest(unittest.TestCase):
                 self.assertEqual(urls, {3: "https://blog.example.com/blog/docker-volume/", 5: None})
 
     def test_update_preserves_omitted_slug_and_clears_explicit_null(self):
-        path = "/posts/3"
+        path = "/posts/1"
         for fields, expected in (
             ({"published_slug": "docker-volume"}, "docker-volume"),
             ({}, "docker-volume"),
